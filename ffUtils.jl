@@ -123,7 +123,7 @@ function assignCharges(atoms, coords, totalCharge, atomTypeArray, topology)
             end
         end
 
-        println(round.(J, digits = 2))        
+        #println(round.(J, digits = 2))        
         #Initialize C Matrix
         C = zeros(nAtoms,nAtoms)
         C[1,:] = ones(nAtoms)
