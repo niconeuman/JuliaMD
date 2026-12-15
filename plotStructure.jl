@@ -101,10 +101,18 @@ function plotStructure(moleculeMasses,moleculeCoords,units::String)
     
 end
 
-function interactivePlot(frames,energies,atomPositions,atomPlotParams)
+function interactivePlot(frames,energies,energyLabels,atomPositions,atomPlotParams,topology,top10pcBonds)
 
-    #For the energies plot
-    energies = (energies .- minimum(energies))*2625.5002   
+    #For the energies plot, now I need everything to be in kJ/mol
+
+    if size(energies,2) == 1
+        energies = (energies .- minimum(energies))
+        
+    else
+        for k = 1:size(energies,2)
+            energies[:,k] = (energies[:,k] .- minimum(energies[:,k]))
+        end
+    end
     #mkrSizeEnergies = 10*ones(size(energies))
 
     #For the structures plot
@@ -114,7 +122,7 @@ function interactivePlot(frames,energies,atomPositions,atomPlotParams)
     #This is for plotting with specific colors
     colors = []
     markersizes = []
-    baseMarkerSize = 0.5
+    baseMarkerSize = 0.1
 
     for l = 1:nAtoms
             element = name(frames[1][l-1]) #because Chemfiles objects start counting from 0
@@ -137,11 +145,32 @@ function interactivePlot(frames,energies,atomPositions,atomPlotParams)
     # zlow = minimum(moleculeCoords[:,3])-margin
     # zhigh = maximum(moleculeCoords[:,3])+margin
 
-    ax = Axis3(fig[1, 1], title = "Structure", aspect = :data)
-    ax2 = Axis(fig[1, 2], title = "Energy (kJ/mol)")
+    ax3 = Axis3(fig[1:3, 1:3], title = "Structure", aspect = :data)
+    ax2 = Axis(fig[1:3, 4:6], title = "Energy (kJ/mol)")
+    
+    #start of slider section
+    sliderEnergy =  [(label = label, range = 0:1, startvalue = 1) for label in energyLabels]
+    sg0 = SliderGrid(fig[1, 7],
+        sliderEnergy...;
+    )
+    idxEnergy = [s.value for s in sg0.sliders]
 
-    nStruct_sl = Slider(fig[2, 1:2], range = 1:1:nStructs, startvalue = 1)
-    idx_obs = nStruct_sl.value
+    sg1 = SliderGrid(fig[4, 1:6],
+        (label = "Structure Number", range = 1:1:nStructs, startvalue = 1),
+        #(label = "Band", type = IntervalSlider, range = 0:0.1:10, startvalues = (2.0, 8.0)),
+        #(label = "Frequency", range = 0:0.5:50, format = "{:.1f}Hz", startvalue = 10.0),
+    )
+    nStruct_sl = sg1.sliders[1]
+    idx_obs = sg1.sliders[1].value
+
+
+    # sg2 = SliderGrid(fig[2, 7],
+    #     (label = "Atom Numbers", range = 0:1, startvalue = 0),
+    #     (label = "Atom Names", range = 0:1, startvalue = 0),
+    #     (label = "Atom Types", range = 0:1, startvalue = 0),
+    # )
+
+
 
     moleculeCoords = lift(nStruct_sl.value) do n
         atomPositions[n]
@@ -159,12 +188,90 @@ function interactivePlot(frames,energies,atomPositions,atomPlotParams)
         colorsEn
     end)
 
-    #println(markerSizeEnergies)
-    #mkrSizeEnergies[highlightPoint[]] = 15
+    #Molecular 3-D plot
+ 
+    makeBonds = lift(nStruct_sl.value) do n
+        coords = atomPositions[n]
+        bonds = zeros(size(topology.bondIndList, 1), 6)
+        
+        for kl in 1:size(topology.bondIndList, 1)
+            id1 = Int64(topology.bondIndList[kl, 1])
+            id2 = Int64(topology.bondIndList[kl, 2])
+            atom1 = coords[:, id1]'
+            atom2 = coords[:, id2]'
+            bonds[kl, :] = [atom1 1*(atom2 - atom1)]
+        end
+        
+        return bonds
+    end
 
-    meshscatter!(ax, moleculeCoords, markersize = markersizes, color = colors)
-    scatter!(ax2,1:nStructs,energies, markersize = markerSizeEnergies, color = colorEnergies)
-    lines!(ax2,1:nStructs,energies,linewidth = 2)
+    #find which bonds contribute more to the energy to highlight
+
+
+
+    highlightedBonds = lift(nStruct_sl.value) do n
+        coords = atomPositions[n]
+        nBondsHL = length(top10pcBonds[n])
+        bonds = zeros(nBondsHL, 6)
+        for b = 1:nBondsHL
+            iHL = Int64(top10pcBonds[n][b][1])
+            jHL = Int64(top10pcBonds[n][b][2])
+            atom1 = coords[:,iHL]'
+            atom2 = coords[:,jHL]'
+            bond = [atom1 1*(atom2 - atom1)]
+            bonds[b, :] = bond
+        end
+            # iHL = Int64(highlightBonds[n,1])
+            # jHL = Int64(highlightBonds[n,2])
+            # atom1 = coords[:,iHL]'
+            # atom2 = coords[:,jHL]'
+            # bonds = [atom1 1*(atom2 - atom1)]
+
+        return bonds
+    end
+    
+    meshscatter!(ax3, moleculeCoords, markersize = markersizes, color = colors)
+    # arrows3d!(ax3, makeBonds[:,1],makeBonds[:,2],makeBonds[:,3],makeBonds[:,4],makeBonds[:,5],makeBonds[:,6], 
+    #         color = :gray, tiplength = 0.0, tailradius = 0.1)
+    arrows3d!(ax3, 
+        @lift($makeBonds[:, 1]), 
+        @lift($makeBonds[:, 2]), 
+        @lift($makeBonds[:, 3]), 
+        @lift($makeBonds[:, 4]), 
+        @lift($makeBonds[:, 5]), 
+        @lift($makeBonds[:, 6]), 
+        color = :gray, tiplength = 0.0, shaftradius = 0.02
+        )
+    
+    arrows3d!(ax3, 
+        @lift($highlightedBonds[:, 1]), 
+        @lift($highlightedBonds[:, 2]), 
+        @lift($highlightedBonds[:, 3]), 
+        @lift($highlightedBonds[:, 4]), 
+        @lift($highlightedBonds[:, 5]), 
+        @lift($highlightedBonds[:, 6]), 
+        color = :lightyellow, tiplength = 0.0, shaftradius = 0.08, transparency = true
+        )    
+
+
+
+    #Energy 2-D plot
+    lines_handles = []
+    for i in 1:size(energies,2)
+        # Check if the slider is starting at 1
+        is_visible = idxEnergy[i][] == 1
+        
+        # Plot the line and save the handle
+        l = lines!(ax2, 1:nStructs, energies[:, i], visible = is_visible)
+        push!(lines_handles, l)
+    end
+
+    onany(idxEnergy...) do values...
+        for i in 1:size(energies,2)
+            # Update the visibility of line i directly based on slider i's value
+            lines_handles[i].visible = (values[i] == 1)
+        end
+    end
+
     fig
-
 end

@@ -1,8 +1,10 @@
 using Molly
 using Printf
 using EzXML
+import Random
 include("AtomParameters.jl")
 include("generateFragment.jl")
+include("ffUtils.jl")
 
 #This file contains utilities for generating structures for use with Molly, as well as structural analysis
 
@@ -28,18 +30,20 @@ function makeAtoms(inputXYZ)
     #atoms = Vector{Molly.Atom}(undef)
     #atoms = fill(Atom(mass=0.0),0)
     atoms = []
+    atomNames = []
     #This is a clean coordinate matrix, generally in Angstrom (but could be Bohr)
     coordsXYZ = Matrix{Float64}(undef, n_atoms, 3)
     
 
-    for k = (1:n_atoms).+shift_k
-        line_contents = split(lines[k])
+    for k = (1:n_atoms)
+        line_contents = split(lines[k+shift_k])
         #I need to make a dictionary for Lennard-Jones parameters of atoms
         elementType = line_contents[1]
         atomProperties = elementTypeDict[elementType]
         atomMass = atomProperties[2]
         atomLJ_σ = atomProperties[3]
         atomLJ_ϵ = atomProperties[4]
+        push!(atomNames,elementType)
         push!(atoms,Molly.Atom(mass=(atomMass)u"g/mol", σ=(atomLJ_σ)u"nm", ϵ=(atomLJ_ϵ)u"kJ * mol^-1"))
 
         coordsXYZ[k,:] = parse.(Float64,line_contents[2:4])./10 #to convert from angstrom to nm
@@ -62,7 +66,7 @@ function makeAtoms(inputXYZ)
 
     # end
 
-    return atoms, coords, coordsXYZ
+    return atoms, atomNames, coords, coordsXYZ
 
 end
 
@@ -106,6 +110,33 @@ end
 #3/09/2026: In the makeBonds, makeAngles, makeDihedrals Functions
 #I should add as input the atomTypes, as well as the forcefield dictionaries
 #in order to find and get the parameters from the ff
+
+function makeAtomicInteractions(atoms,coords,totalCharge,topology,atomTypeArray,elementTypeDict,NonBondedTypes)
+
+    atomCharges,equilCharges = assignCharges(atoms, coords, totalCharge, atomTypeArray, topology)
+
+    nAtoms = length(atoms)
+    finalAtoms = []
+    
+    for k = 1:nAtoms
+
+        elementType = atomTypeArray[k]["element"]
+
+        atomProperties = elementTypeDict[elementType]
+        atomMass = atomProperties[2]
+        atomType = atomTypeArray[k]["gafftype"]
+
+        selLJTypes = filter(d -> (d["typeLJ"] == atomType), NonBondedTypes)
+        atomLJ_σ = selLJTypes[1]["sigma"]
+        atomLJ_ϵ = selLJTypes[1]["epsilon"]
+
+        push!(finalAtoms,Molly.Atom(mass=(atomMass)u"g/mol", charge=(equilCharges[k]*1.602176634e-19)u"C" ,σ=(atomLJ_σ)u"nm", ϵ=(atomLJ_ϵ)u"kJ * mol^-1"))
+
+    end
+
+
+    return finalAtoms
+end
 
 function makeBonds(atoms,topology,atomTypeArray,BondTypes)
     #for bonds, we only need topology.bondIndList
@@ -271,7 +302,7 @@ function makeDihedrals(atoms,topology,atomTypeArray,TorsionTypes)
             selTorsionTypes = filter(d -> (d["type1"] == "" && d["type2"] == gafftype2 && d["type3"] == gafftype3 && d["type4"] == "") ||
                                           (d["type1"] == "" && d["type2"] == gafftype3 && d["type3"] == gafftype2 && d["type4"] == ""), 
                                           TorsionTypes)
-            msg = "Dihedral parameters for atoms $id1 ($gafftype1), $id2 ($gafftype2), $id3 ($gafftype3) and $id4 ($gafftype4) were not found in AngleTypes. Wildcards were used."
+            msg = "Dihedral parameters for atoms $id1 ($gafftype1), $id2 ($gafftype2), $id3 ($gafftype3) and $id4 ($gafftype4) were not found in TorsionTypes. Wildcards were used."
             push!(torsionLog,msg)
         end
 
@@ -290,7 +321,7 @@ function makeDihedrals(atoms,topology,atomTypeArray,TorsionTypes)
             end
             
         else
-            errorMsg = "Dihedral parameters for atoms $gafftype1, $gafftype2, $gafftype3 and $gafftype4 were not found in AngleTypes."
+            errorMsg = "Dihedral parameters for atoms $gafftype1, $gafftype2, $gafftype3 and $gafftype4 were not found in TorsionTypes."
             push!(torsionLog,errorMsg)
         end
     end
@@ -319,7 +350,7 @@ function makeDihedrals(atoms,topology,atomTypeArray,TorsionTypes)
     return torsions, torsionLog
 end
 
-function determineAtomTypes(atoms,topology)
+function determineAtomTypes(atoms,topology,elementTypeDict)
     n_atoms = size(atoms,1)
     #need to decide if I want a dictionary or an Array with Any types
     #If a Dict only accepts a key and value, I may need to nest Dicts
@@ -664,7 +695,7 @@ function findRings(topology,coords,atoms,atomTypeArray,elementTypeDict)
     allAtomList = 1:size(topology.atomIndList,1)
     #I want a relatively large searchRadius, so it is less likely that only half a Ring is found, which would make
     #the algorithm less efficient
-    searchRadius = 0.5u"nm" #radius in nm where it will search for bonded atoms (benzene has d = 0.28 nm (r = 0.14 nm) approx)
+    searchRadius = 0.6u"nm" #radius in nm where it will search for bonded atoms (benzene has d = 0.28 nm (r = 0.14 nm) approx)
     currAtom = 1 #It will start from the first atom, until it reaches the last one in the topology, but it will not go one-by-one, as it would then have enormous complexity
     atomIndicesInSphere = []
     neighbor_elements = []
@@ -789,7 +820,53 @@ function findRings(topology,coords,atoms,atomTypeArray,elementTypeDict)
             if Ring2 ∉ Rings # any([Ring2 != Rings[i] for i in eachindex(Rings)])
                 push!(Rings,Ring2)
             end
-                            
+        
+        elseif length(keep_sp2IndicesInSphere) == 12 #linked benzene rings
+            distThrCenterFused = 0.12u"nm"
+            println("keep_sp2IndicesInSphere is $keep_sp2IndicesInSphere")
+            centerAtomsIndices = filter(i -> norm(coords[i,:].-ringCentroid) < distThrCenterFused, keep_sp2IndicesInSphere)
+            println("centerAtomsIndices is $centerAtomsIndices")
+            nonCenterAtomIndices = setdiff(keep_sp2IndicesInSphere,centerAtomsIndices) #order is important!!
+            println("nonCenterAtomIndices is $nonCenterAtomIndices")
+
+            Ring1 = []
+            Ring2 = []
+
+            #I'm going to use a different approach, which is to setup a vector between centerAtomsIndices
+            #then all vectors involving the ringCentroid and each atom either have angles smaller or larger than 90 º with this vector
+
+            vec2 = zeros(3)
+            if length(centerAtomsIndices) == 2
+                vec2 = coords[centerAtomsIndices[2],:]-ringCentroid
+                vec2 = vec2/norm(vec2)
+            end
+
+            for k = 1:length(keep_sp2IndicesInSphere)
+                vec_k = coords[keep_sp2IndicesInSphere[k],:]-ringCentroid
+                vec_k = vec_k/norm(vec_k)
+
+                if dot(vec_k,vec2) > 0
+                    push!(Ring2,keep_sp2IndicesInSphere[k])
+                else
+                    push!(Ring1,keep_sp2IndicesInSphere[k])
+                end
+
+            end
+
+            if (length(Ring1) + length(Ring2)) == 12            
+                if Ring1 ∉ Rings  #any([Ring1 != Rings[i] for i in eachindex(Rings)])
+                    push!(Rings,Ring1)
+                end
+                if Ring2 ∉ Rings # any([Ring2 != Rings[i] for i in eachindex(Rings)])
+                    push!(Rings,Ring2)
+                end                
+
+            end
+
+
+            #println("")
+
+            
         end
 
         #How do I iterate currAtom? Do I want it to skip all atoms that were already in my previous list?
@@ -863,6 +940,88 @@ function findRings(topology,coords,atoms,atomTypeArray,elementTypeDict)
         #break
     end
     return Rings #, currAtom, neighbor_elements, neighbor_indices, atomIndicesInSphere #only returning for testing the function
+end
+
+function determineAtomRingTypes(atoms,topology,Rings,atomTypeArray,elementTypeDict)
+
+    alreadyTyped = [] #indices that have already been typed, so types are not overwritten
+    #This is a script to find ring links. First I screen for the Rings that have 6 members
+    ringID = filter(i -> length(Rings[i]) == 6, 1:length(Rings))
+
+    nRings6 = length(ringID)
+    #This is a flag to label atoms as cq, if cp was already assigned to the same ring
+    cpUsed = false
+    if nRings6 > 1
+        for k = 1:nRings6
+            cpUsed = false
+            for l = k+1:nRings6
+                for id1 in Rings[ringID[k]] 
+                    for id2 in Rings[ringID[l]]
+
+                        linked12 = filter(i -> (topology.bondIndList[i,1:2] == [id1,id2] || topology.bondIndList[i,1:2] == [id2,id1]), 1:size(topology.bondIndList,1))
+                        if !isempty(linked12)
+                            #assign a linking type to this atom, like cp or cq
+                            #then push into alreadyTyped
+                            if atomTypeArray[id1]["element"] == "C" && atomTypeArray[id2]["element"] == "C"
+                                if cpUsed == false 
+                                    atomTypeArray[id1]["gafftype"] = "cp"
+                                    atomTypeArray[id2]["gafftype"] = "cp"
+                                    cpUsed = true
+                                else
+                                    atomTypeArray[id1]["gafftype"] = "cq"
+                                    atomTypeArray[id2]["gafftype"] = "cq"                                    
+                                end
+                            end
+
+                            push!(alreadyTyped,id1)
+                            push!(alreadyTyped,id2)
+                        end
+                    end
+
+                end
+            end
+        end
+    end
+
+    #println("alreadyTyped atoms are: $alreadyTyped")
+    for ring in Rings
+        #println(ring)
+        for id in ring
+            #println(id)
+            if id ∈ alreadyTyped
+                #println("$id was already typed")
+                continue
+            else
+                #println("$id was not already typed")
+                element = atomTypeArray[id]["element"]
+                 
+                gafftype = atomTypeArray[id]["gafftype"]
+                if element == "C" && gafftype == "c2"
+                    #println("the current atom $id was c2 and now it should be ca")
+                    atomTypeArray[id]["gafftype"] = "ca" #aromatic carbon
+                    push!(alreadyTyped,id)
+                    #Now I need to take care of the H atoms linked to these C atoms
+                    number_neighbors, indices, neighbor_elements, neighbor_indices = findNeighbors(id,atoms,topology,elementTypeDict)
+                    #println(neighbor_elements)
+                    #println(neighbor_indices)
+                    i_idH = findall(i -> neighbor_elements[i] == "H", 1:length(neighbor_elements))
+                    #println(i_idH)
+                    idH = neighbor_indices[i_idH]
+                    #println(idH)
+                    #println(atomTypeArray[idH])
+                    if !isempty(idH)
+                        atomTypeArray[first(idH)]["gafftype"] = "ha" #hydrogen bound to aromatic carbon
+                    end                    
+                end
+            end
+
+        end
+
+    end
+
+
+    return atomTypeArray
+
 end
 
 #Output and File Formats############################################################################
