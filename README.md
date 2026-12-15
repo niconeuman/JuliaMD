@@ -15,5 +15,13 @@ Download the contents of the folder and start julia from this folder, or alterna
 
 # Molecular Dynamics Example
 
+This is a MD simulation of an acrylic acid-methylmethacrylate copolymer (20 units total), using 20000 1-fs time steps, and the GAFF force-field.
+
+https://github.com/user-attachments/assets/2e20aaea-618d-4398-b82a-36a2252336e5
+
+
+
+
+
 
 
