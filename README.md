@@ -12,3 +12,8 @@ Download the contents of the folder and start julia from this folder, or alterna
 
 1. Rappe, Anthony K., and William A. Goddard III. "Charge equilibration for molecular dynamics simulations." The Journal of Physical Chemistry 95, no. 8 (1991): 3358-3363.
 2. Oda, Akifumi, and Shuichi Hirono. "Geometry-dependent atomic charge calculations using charge equilibration method with empirical two-center Coulombic terms." Journal of Molecular Structure: THEOCHEM 634, no. 1-3 (2003): 159-170.
+
+# Molecular Dynamics Example
+
+
+
